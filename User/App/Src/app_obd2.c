@@ -12,8 +12,15 @@
  *      接收侧多帧重组 + 流控应答，发送侧长响应（Mode 09 VIN）分段发送；
  *   2) SAE J1979 编码严格对齐板端解析（修了 rpm 与 throttle 两处历史错配）；
  *   3) PASS / VIOLATION 两套单次剧本 + 0x362 场景帧（完成标志给板端落库用）；
- *   4) 统一 door_closed 语义，剧本跑完停在 FINISH 不再无限循环。
+ *   4) 统一 door_closed 语义，剧本跑完停在 FINISH 不再无限循环；
+ *   5) 无按键演示模式：A_PASS / B_VIOL 自动循环（编译宏或 API 可关闭，装回按键即恢复）。
  */
+
+/* 无按键演示：默认自动循环两套剧本；装回按键后把 OBD2_AUTO_LOOP_DEFAULT 设为 0 */
+#ifndef OBD2_AUTO_LOOP_DEFAULT
+#define OBD2_AUTO_LOOP_DEFAULT   1
+#endif
+#define OBD2_LOOP_HOLD_MS        4000U   /* 每套剧本跑完保持 4s（done=1）供板端落库 */
 
 /* ==================== 场景阶段表 ====================
  * 每个阶段给出该阶段结束时的目标车速/转速/节气门，阶段内线性过渡，
@@ -84,6 +91,8 @@ static uint32_t     g_phase_ms;
 static obd2_mode_t  g_mode  = OBD2_MODE_AUTO;
 static uint8_t      g_pause = 0;
 static uint8_t      g_done  = 0;      /* 剧本单次完成标志 */
+static uint8_t      g_auto_loop = OBD2_AUTO_LOOP_DEFAULT;
+static uint32_t     g_done_hold_ms = 0;
 
 /* 阶段内线性插值起点 */
 static uint8_t      g_from_speed, g_from_throttle;
@@ -164,7 +173,17 @@ static void Obd2_SimStep(uint32_t dt_ms)
         if (g_veh.rpm > 3000U) g_veh.rpm = 3000U;
         return;
     }
-    if (g_done) return;   /* 单次剧本跑完即停，不再回环 */
+    if (g_done) {
+        if (!g_auto_loop) return;   /* 单次模式：跑完停在 FINISH */
+        g_done_hold_ms += dt_ms;
+        if (g_done_hold_ms >= OBD2_LOOP_HOLD_MS) {
+            uint8_t next = (uint8_t)((g_scene_idx + 1U) % OBD2_SCENE_COUNT);
+            Svc_Uart_Printf(&svc_interface.uart,
+                "[OBD2] AUTO-LOOP -> %s\r\n", g_scenes[next].title);
+            Obd2_SetScenario(next);
+        }
+        return;
+    }
 
     sc = &g_scenes[g_scene_idx];
     if (g_phase >= sc->count) { g_done = 1; return; }
@@ -458,6 +477,7 @@ void Obd2_SetScenario(uint8_t idx)
     g_phase     = 0;
     g_phase_ms  = 0;
     g_done      = 0;
+    g_done_hold_ms = 0;
     g_pause     = 0;
     g_from_speed    = 0;
     g_from_throttle = 0;
@@ -491,6 +511,15 @@ void Obd2_ResetScenario(void)
     Obd2_SetScenario(g_scene_idx);
 }
 
+void Obd2_SetAutoLoop(int on)
+{
+    g_auto_loop = (uint8_t)(on ? 1 : 0);
+    g_done_hold_ms = 0;
+    Svc_Uart_Printf(&svc_interface.uart, "[OBD2] auto-loop %s\r\n",
+                    g_auto_loop ? "ON" : "OFF");
+}
+int Obd2_IsAutoLoop(void) { return (int)g_auto_loop; }
+
 void Obd2_SetMode(obd2_mode_t mode)
 {
     g_mode = mode;
@@ -521,7 +550,8 @@ void App_Obd2_Task(void *argument)
 
     (void)argument;
     Svc_Uart_Printf(&svc_interface.uart,
-        "[OBD2] ISO15765-4/ISO-TP simulator start (11bit 500k)\r\n");
+        "[OBD2] ISO15765-4/ISO-TP simulator start (11bit 500k, auto-loop=%s)\r\n",
+        g_auto_loop ? "ON" : "OFF");
 
     Obd2_SetScenario(OBD2_SCENE_PASS_IDX);
 

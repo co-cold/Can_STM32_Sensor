@@ -50,6 +50,10 @@ uint8_t     Obd2_GetViolationMask(void);      /* 0x362.D4 违规位图 */
 const char *Obd2_GetPhaseName(void);          /* 当前阶段英文名（OLED 显示） */
 void        Obd2_ResetScenario(void);         /* 复位当前场景到阶段 0 */
 
+/* 无按键演示模式：A/B 场景自动循环（装回按键后调用 Obd2_SetAutoLoop(0) 恢复菜单切换） */
+void        Obd2_SetAutoLoop(int on);
+int         Obd2_IsAutoLoop(void);
+
 /* 原有控制接口 */
 void Obd2_SetMode(obd2_mode_t mode);
 obd2_mode_t Obd2_GetMode(void);
